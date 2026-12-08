@@ -755,6 +755,7 @@ export default function App() {
             isOnline={isOnline}
             pendingSyncCount={pendingSyncCount}
             isSyncing={isManualSyncing}
+            onRefreshReports={() => refreshReports(currentUser?.uid)}
           />
         )}
 

@@ -3,6 +3,7 @@ import { auth, db as firestoreDb } from '../utils/firebaseAuth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { enqueueSync, clearSyncQueueForUser } from './syncQueue';
+import { buildDemoPackage } from '../data/demoReports';
 
 const DB_NAME = 'AssuredCaptureDB';
 const DB_VERSION = 5;
@@ -346,6 +347,24 @@ export async function ensureSafeImageSize(dataUrl?: string): Promise<string> {
 
 /**
  * Loads reports directly from local IndexedDB working copy.
+/**
+ * Helper to check if a report or ID belongs to the demonstration dataset
+ */
+export function isDemoId(id?: string | null): boolean {
+  if (!id) return false;
+  return id.startsWith('demo_rep_') || id.startsWith('DEMO26-');
+}
+
+export function isDemoReport(report?: { jobReference?: string; id?: string } | null): boolean {
+  if (!report) return false;
+  return (
+    (typeof report.id === 'string' && report.id.startsWith('demo_rep_')) ||
+    (typeof report.jobReference === 'string' && report.jobReference.startsWith('DEMO26-'))
+  );
+}
+
+/**
+ * Local Working Copy: Always queries primary IndexedDB first.
  * Guarantees zero unnecessary Firestore read units on navigation.
  */
 export async function getAllReports(explicitUserId?: string): Promise<Report[]> {
@@ -360,7 +379,7 @@ export async function getAllReports(explicitUserId?: string): Promise<Report[]> 
     request.onsuccess = () => {
       let reports: Report[] = request.result || [];
       if (currentUserId) {
-        reports = reports.filter((r) => !r.userId || r.userId === currentUserId);
+        reports = reports.filter((r) => !r.userId || r.userId === currentUserId || isDemoReport(r));
       }
       reports = reports.filter((r) => !r.isDeleted && (r.status as string) !== 'Deleted');
       reports.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -383,7 +402,7 @@ export async function getReportById(id: string): Promise<Report | null> {
       const report: Report | undefined = request.result;
       if (report && (report.isDeleted || (report.status as string) === 'Deleted')) {
         resolve(null);
-      } else if (report && currentUserId && report.userId && report.userId !== currentUserId) {
+      } else if (report && currentUserId && report.userId && report.userId !== currentUserId && !isDemoReport(report)) {
         resolve(null);
       } else {
         resolve(report || null);
@@ -420,7 +439,8 @@ export async function saveReport(report: Report): Promise<void> {
   });
 
   // 2. Delegate cloud write to the centralized sync queue (debounced and coalesced)
-  if (currentUserId) {
+  // Demo reports are isolated locally to protect Firestore quota and production accounts
+  if (currentUserId && !isDemoReport(updated)) {
     enqueueSync({
       entityType: 'report',
       entityId: updated.id,
@@ -829,8 +849,8 @@ export async function saveIssue(issue: Issue): Promise<void> {
     request.onerror = () => reject(request.error);
   });
 
-  // 2. Delegate cloud write to the centralized sync queue
-  if (currentUserId && updated.reportId) {
+  // 2. Delegate cloud write to the centralized sync queue (skipped for demo reports)
+  if (currentUserId && updated.reportId && !isDemoId(updated.reportId) && !isDemoId(updated.id)) {
     enqueueSync({
       entityType: 'issue',
       entityId: updated.id,
@@ -1224,8 +1244,8 @@ export async function savePhoto(photo: Photo): Promise<void> {
     request.onerror = () => reject(request.error);
   });
 
-  // 2. Delegate cloud write of the compressed version to the centralized sync queue
-  if (currentUserId && updated.reportId) {
+  // 2. Delegate cloud write of the compressed version to the centralized sync queue (skipped for demo reports)
+  if (currentUserId && updated.reportId && !isDemoId(updated.reportId) && !isDemoId(updated.id)) {
     enqueueSync({
       entityType: 'photo',
       entityId: updated.id,
@@ -1632,8 +1652,8 @@ export async function migrateExistingLocalData(userId: string): Promise<void> {
 
     repReq.onsuccess = async () => {
       const reports: Report[] = repReq.result || [];
-      // Only migrate reports that genuinely do NOT have an assigned owner
-      const unownedReports = reports.filter((r) => !r.userId);
+      // Only migrate reports that genuinely do NOT have an assigned owner and are not demonstration reports
+      const unownedReports = reports.filter((r) => !r.userId && !isDemoReport(r));
 
       if (unownedReports.length === 0) {
         // No unassigned reports exist. Mark completed durably.
@@ -1735,6 +1755,72 @@ export async function initializeSeedData(): Promise<void> {
     if (legacySeed) {
       await deleteReport('rep_seed_bbc_26_90');
     }
+  } catch {
+    // ignore
+  }
+}
+
+// ----------------------------------------------------
+// DEMONSTRATION DATA MANAGEMENT
+// ----------------------------------------------------
+
+export async function hasDemoData(): Promise<boolean> {
+  try {
+    const db = await getDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction('reports', 'readonly');
+      const store = tx.objectStore('reports');
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const reports: Report[] = req.result || [];
+        resolve(reports.some((r) => isDemoReport(r)));
+      };
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function loadDemoReports(explicitUserId?: string): Promise<Report[]> {
+  const targetUserId = explicitUserId !== undefined ? explicitUserId : auth.currentUser?.uid;
+  const pkg = buildDemoPackage(targetUserId);
+
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['reports', 'issues', 'photos'], 'readwrite');
+    const reportStore = tx.objectStore('reports');
+    const issueStore = tx.objectStore('issues');
+    const photoStore = tx.objectStore('photos');
+
+    pkg.reports.forEach((rep) => reportStore.put(rep));
+    pkg.issues.forEach((iss) => issueStore.put(iss));
+    pkg.photos.forEach((pho) => photoStore.put(pho));
+
+    tx.oncomplete = () => {
+      try {
+        localStorage.setItem('assured_capture_demo_loaded', 'true');
+      } catch {
+        // ignore
+      }
+      resolve(pkg.reports);
+    };
+
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function removeDemoReports(): Promise<void> {
+  const db = await getDB();
+  const allReports = await getAllReports();
+  const demoReports = allReports.filter((r) => isDemoReport(r));
+
+  for (const rep of demoReports) {
+    await purgeLocalReportAndChildren(rep.id);
+  }
+
+  try {
+    localStorage.removeItem('assured_capture_demo_loaded');
   } catch {
     // ignore
   }

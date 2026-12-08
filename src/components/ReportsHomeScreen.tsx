@@ -2,13 +2,14 @@ import React, { useState, useMemo } from 'react';
 import { Report, UserProfile } from '../types';
 import { StatusBadge, ALL_REPORT_STATUSES } from './StatusBadge';
 import { AssuredLogo } from './AssuredLogo';
-import { Search, Calendar, MapPin, Building, FileText, Download, Check, AlertCircle, User as UserIcon, Plus } from 'lucide-react';
+import { Search, Calendar, MapPin, Building, FileText, Download, Check, AlertCircle, User as UserIcon, Plus, Sparkles } from 'lucide-react';
 import { exportPhotoReportDocx } from '../utils/docxExport';
 import { exportPhotoReportPdf } from '../utils/pdfExport';
 import { ExportFormatDialog } from './ExportFormatDialog';
 import { AssuredSelect } from './AssuredSelect';
 import { ConnectivitySyncBadge } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
+import { isDemoReport, loadDemoReports } from '../db/storage';
 
 interface ReportsHomeScreenProps {
   reports: Report[];
@@ -23,6 +24,7 @@ interface ReportsHomeScreenProps {
   isOnline?: boolean;
   pendingSyncCount?: number;
   isSyncing?: boolean;
+  onRefreshReports?: () => Promise<void> | void;
 }
 
 export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
@@ -38,6 +40,7 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
   isOnline = true,
   pendingSyncCount = 0,
   isSyncing = false,
+  onRefreshReports,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
@@ -45,6 +48,32 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
   const [selectedReportForExport, setSelectedReportForExport] = useState<Report | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | null>(null);
   const [exportFeedback, setExportFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
+
+  const demoReportsCount = useMemo(() => {
+    return reports.filter(r => isDemoReport(r)).length;
+  }, [reports]);
+
+  const handleLoadDemo = async () => {
+    if (isLoadingDemo) return;
+    setIsLoadingDemo(true);
+    setDemoNotice(null);
+    try {
+      await loadDemoReports(userProfile?.userId || undefined);
+      if (onRefreshReports) {
+        await onRefreshReports();
+      }
+      setDemoNotice('5 sample demonstration reports loaded successfully.');
+      setTimeout(() => setDemoNotice(null), 4500);
+    } catch (err: any) {
+      console.error('Failed to load demonstration reports:', err);
+      setDemoNotice('Failed to generate sample reports. Please try again.');
+      setTimeout(() => setDemoNotice(null), 5000);
+    } finally {
+      setIsLoadingDemo(false);
+    }
+  };
 
   // Trigger export format dialog for a report
   const handleOpenExportDialog = (e: React.MouseEvent, report: Report) => {
@@ -90,18 +119,33 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
     }
   };
 
-  // Filter search against Job Reference, Report Name, Client Name and Status filter
+  // Filter search against Job Reference, Report Name, Client Name and Status filter / Sort order
   const filteredReports = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    return reports.filter(r => {
+    let result = reports.filter(r => {
       const matchSearch =
         !term ||
         (r.jobReference || '').toLowerCase().includes(term) ||
         (r.reportName || '').toLowerCase().includes(term) ||
         (r.clientName || '').toLowerCase().includes(term);
-      const matchStatus = statusFilter === 'All' || r.status === statusFilter;
+      const matchStatus =
+        statusFilter === 'All' ||
+        statusFilter.startsWith('sort:') ||
+        r.status === statusFilter;
       return matchSearch && matchStatus;
     });
+
+    if (statusFilter === 'sort:oldest') {
+      result = [...result].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    } else if (statusFilter === 'sort:newest') {
+      result = [...result].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    } else if (statusFilter === 'sort:ref') {
+      result = [...result].sort((a, b) => (a.jobReference || '').localeCompare(b.jobReference || ''));
+    } else if (statusFilter === 'sort:name') {
+      result = [...result].sort((a, b) => (a.reportName || '').localeCompare(b.reportName || ''));
+    }
+
+    return result;
   }, [reports, searchTerm, statusFilter]);
 
   return (
@@ -161,7 +205,7 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
       </header>
 
       {/* Main Working Surface */}
-      <div className="w-full max-w-3xl lg:max-w-4xl mx-auto px-4 py-5 sm:px-6 sm:py-8 space-y-6">
+      <div className="w-full max-w-3xl lg:max-w-4xl mx-auto px-4 pt-5 pb-24 sm:px-6 sm:pt-8 sm:pb-28 space-y-6">
         {/* Guest Mode Notice */}
         {isGuest && (
           <div
@@ -186,19 +230,6 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
             )}
           </div>
         )}
-
-        {/* 1. Level 3: Primary Action - Single plus icon with NEW REPORT in Electric Blue */}
-        <div>
-          <button
-            type="button"
-            onClick={onCreateNewReport}
-            className="w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 bg-[#628EF7] hover:bg-[#4E7AF2] active:bg-[#3E69E0] text-white font-sans font-bold text-sm tracking-wider uppercase rounded-lg transition-colors touch-manipulation h-[48px] sm:h-[52px] active:scale-[0.99] focus:outline-none focus:ring-4 focus:ring-[#628EF7]/25 cursor-pointer shadow-sm"
-            aria-label="Create new report"
-          >
-            <Plus className="w-4.5 h-4.5 stroke-[2.5]" />
-            <span>NEW REPORT</span>
-          </button>
-        </div>
 
         {/* Export Notification Feedback */}
         {exportFeedback && (
@@ -243,45 +274,69 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
           </div>
         )}
 
-        {/* 5. Search & Status Filter: Search input and Status dropdown with All as default */}
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
-            <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-[#0E1E2B]/40">
-              <Search className="w-4.5 h-4.5 stroke-[2]" />
+        {/* Demo Data Feedback Banner */}
+        {demoNotice && (
+          <div
+            id="demo_data_feedback_banner"
+            className="p-3.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2.5 border bg-[#B2E5F6]/25 text-[#0E1E2B] border-[#0E1E2B]/15 animate-in fade-in"
+          >
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#628EF7] shrink-0 stroke-[2.2]" />
+              <span>{demoNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDemoNotice(null)}
+              className="text-xs text-[#0E1E2B]/60 hover:text-[#0E1E2B] underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* 5. Search & Sorting/Filter: Search input and Dropdown in the same row on mobile and desktop */}
+        <div className="flex flex-row items-center gap-2 sm:gap-3">
+          <div className="relative flex-1 min-w-0">
+            <div className="absolute inset-y-0 left-0 pl-3 sm:pl-4 flex items-center pointer-events-none text-[#0E1E2B]/40">
+              <Search className="w-4 h-4 sm:w-4.5 sm:h-4.5 stroke-[2]" />
             </div>
             <input
               type="text"
               id="reports_search_input"
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
-              placeholder="Search reports by reference, name..."
-              className="w-full pl-11 pr-14 py-3 bg-white border border-[#0E1E2B]/15 rounded-lg text-sm sm:text-base text-[#0E1E2B] placeholder:text-[#0E1E2B]/40 font-normal focus:border-[#628EF7] focus:ring-2 focus:ring-[#628EF7]/20 outline-none transition-all min-h-[48px]"
+              placeholder="Search reports..."
+              className="w-full pl-9 sm:pl-11 pr-8 sm:pr-14 py-2.5 sm:py-3 bg-white border border-[#0E1E2B]/15 rounded-lg text-xs sm:text-base text-[#0E1E2B] placeholder:text-[#0E1E2B]/40 font-normal focus:border-[#628EF7] focus:ring-2 focus:ring-[#628EF7]/20 outline-none transition-all min-h-[44px] sm:min-h-[48px]"
             />
             {searchTerm && (
               <button
                 type="button"
                 id="btn_clear_search"
                 onClick={() => setSearchTerm('')}
-                className="absolute inset-y-0 right-0 pr-4 flex items-center text-xs font-semibold text-[#0E1E2B]/50 hover:text-[#0E1E2B] cursor-pointer min-h-[44px] touch-manipulation"
+                className="absolute inset-y-0 right-0 pr-2.5 sm:pr-4 flex items-center text-xs font-semibold text-[#0E1E2B]/50 hover:text-[#0E1E2B] cursor-pointer min-h-[44px] touch-manipulation"
               >
                 Clear
               </button>
             )}
           </div>
 
-          <div className="sm:w-48 shrink-0">
+          <div className="w-[135px] sm:w-48 shrink-0">
             <AssuredSelect
               id="reports_status_filter"
               value={statusFilter}
               onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setStatusFilter(e.target.value)}
-              aria-label="Filter reports by status"
+              aria-label="Filter and sort reports"
             >
-              <option value="All">All</option>
+              <option value="All">All Statuses</option>
               {ALL_REPORT_STATUSES.map(st => (
                 <option key={st} value={st}>
                   {st}
                 </option>
               ))}
+              <option value="sort:newest">Sort: Newest</option>
+              <option value="sort:oldest">Sort: Oldest</option>
+              <option value="sort:ref">Sort: Ref (A-Z)</option>
+              <option value="sort:name">Sort: Title (A-Z)</option>
             </AssuredSelect>
           </div>
         </div>
@@ -374,6 +429,37 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
               <Plus className="w-4 h-4 stroke-[2.5]" />
               <span>NEW REPORT</span>
             </button>
+
+            {/* Load 5 Realistic Demonstration Reports */}
+            {!searchTerm && statusFilter === 'All' && (
+              <div className="pt-5 mt-5 border-t border-[#0E1E2B]/10 max-w-sm mx-auto">
+                <p className="text-[11px] text-[#0E1E2B]/60 mb-2 font-mono uppercase tracking-wider">
+                  Client Presentation &amp; Sample Data
+                </p>
+                <button
+                  type="button"
+                  id="btn_load_demo_empty"
+                  onClick={handleLoadDemo}
+                  disabled={isLoadingDemo}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white hover:bg-[#F4F6F8] active:bg-[#E9ECF0] text-[#0E1E2B] border border-[#0E1E2B]/20 hover:border-[#0E1E2B] font-sans font-bold text-xs tracking-wider uppercase rounded-lg min-h-[44px] transition-colors cursor-pointer w-full shadow-2xs disabled:opacity-50"
+                >
+                  {isLoadingDemo ? (
+                    <>
+                      <span className="w-3.5 h-3.5 border-2 border-[#0E1E2B]/30 border-t-[#628EF7] rounded-full animate-spin shrink-0" />
+                      <span>Preparing 5 Sample Scenarios...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-[#628EF7] shrink-0" />
+                      <span>Load 5 Sample Reports</span>
+                    </>
+                  )}
+                </button>
+                <p className="text-[10px] text-[#0E1E2B]/50 mt-1.5 text-center leading-tight">
+                  Commercial, Residential, Dilapidations, Snagging, and Civil Drainage scenarios with 66 photos.
+                </p>
+              </div>
+            )}
           </div>
         ) : (
           /* 6. RECENT INSPECTIONS Header with count */
@@ -409,10 +495,15 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
                         </h3>
 
                         {/* 2 & 3. REPORT REFERENCE + STATUS (tightly related metadata group) */}
-                        <div className="flex items-center gap-2 pt-0.5">
+                        <div className="flex items-center gap-2 pt-0.5 flex-wrap">
                           <span className="font-mono font-bold text-[11px] sm:text-xs tracking-wide uppercase text-[#0E1E2B] bg-[#B2E5F6]/40 px-2 py-0.5 rounded border border-[#0E1E2B]/15 inline-block">
                             {report.jobReference || 'BBC26-??'}
                           </span>
+                          {isDemoReport(report) && (
+                            <span className="font-mono font-bold text-[10px] sm:text-[11px] tracking-wider uppercase text-[#628EF7] bg-[#628EF7]/10 px-1.5 py-0.5 rounded border border-[#628EF7]/25 inline-block">
+                              DEMO
+                            </span>
+                          )}
                           <StatusBadge status={report.status} size="sm" />
                         </div>
                       </div>
@@ -483,6 +574,21 @@ export const ReportsHomeScreen: React.FC<ReportsHomeScreenProps> = ({
           </div>
         )}
       </div>
+ 
+      {/* Floating Action Button (FAB): Round Primary New Report Action */}
+      <button
+        type="button"
+        id="btn_fab_new_report"
+        onClick={onCreateNewReport}
+        style={{
+          bottom: 'max(4.25rem, calc(3.75rem + env(safe-area-inset-bottom, 0px)))',
+        }}
+        className="fixed right-5 sm:right-7 md:right-8 z-40 w-14 h-14 sm:w-15 sm:h-15 rounded-full bg-[#628EF7] hover:bg-[#4E7AF2] active:bg-[#3E69E0] text-white flex items-center justify-center shadow-xl hover:shadow-2xl hover:scale-105 active:scale-95 transition-all duration-200 touch-manipulation focus:outline-none focus:ring-4 focus:ring-[#628EF7]/35 cursor-pointer border border-white/25 group"
+        aria-label="New Report"
+        title="New Report"
+      >
+        <Plus className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.5] text-white transition-transform duration-200 group-hover:rotate-90" />
+      </button>
 
       {/* Format Selection Dialog for Report Card Export */}
       <ExportFormatDialog

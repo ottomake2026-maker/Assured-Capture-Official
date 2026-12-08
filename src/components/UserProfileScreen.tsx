@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Cloud,
+  Sparkles,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
@@ -25,7 +26,14 @@ import {
   getLastFirestoreSyncTime,
   formatSyncTime,
 } from '../utils/firestoreSync';
-import { isFirestoreQuotaExhausted, subscribeToQuotaStatus, fetchUserProfileFromFirestore } from '../db/storage';
+import {
+  isFirestoreQuotaExhausted,
+  subscribeToQuotaStatus,
+  fetchUserProfileFromFirestore,
+  isDemoReport,
+  loadDemoReports,
+  removeDemoReports,
+} from '../db/storage';
 import { optimizeAvatarImage } from '../utils/avatarUtils';
 
 interface UserProfileScreenProps {
@@ -164,6 +172,53 @@ export const UserProfileScreen: React.FC<UserProfileScreenProps> = ({
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+
+  // Demo reports management state
+  const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  const [demoFeedback, setDemoFeedback] = useState<string | null>(null);
+  const [showRemoveDemoModal, setShowRemoveDemoModal] = useState(false);
+
+  const demoReportsCount = reports.filter((r) => isDemoReport(r)).length;
+
+  const handleLoadDemoReports = async () => {
+    if (isLoadingDemo) return;
+    setIsLoadingDemo(true);
+    setDemoFeedback(null);
+    try {
+      await loadDemoReports(profile.userId || undefined);
+      if (onSyncComplete) {
+        await onSyncComplete();
+      }
+      setDemoFeedback('5 sample inspection reports loaded.');
+      setTimeout(() => setDemoFeedback(null), 4500);
+    } catch (e: any) {
+      console.error('Error loading demo reports:', e);
+      setDemoFeedback('Could not load demo reports.');
+      setTimeout(() => setDemoFeedback(null), 4500);
+    } finally {
+      setIsLoadingDemo(false);
+    }
+  };
+
+  const handleRemoveDemoReports = async () => {
+    if (isLoadingDemo) return;
+    setIsLoadingDemo(true);
+    setDemoFeedback(null);
+    try {
+      await removeDemoReports();
+      if (onSyncComplete) {
+        await onSyncComplete();
+      }
+      setDemoFeedback('Demonstration reports removed.');
+      setTimeout(() => setDemoFeedback(null), 4500);
+    } catch (e: any) {
+      console.error('Error removing demo reports:', e);
+      setDemoFeedback('Could not remove demo reports.');
+      setTimeout(() => setDemoFeedback(null), 4500);
+    } finally {
+      setIsLoadingDemo(false);
+    }
+  };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -594,6 +649,75 @@ export const UserProfileScreen: React.FC<UserProfileScreenProps> = ({
           )}
         </section>
 
+        {/* Grouped section: DEMO DATA */}
+        <section className="space-y-1.5">
+          <h3 className="text-[13px] font-medium text-[#6B7280] px-3">
+            Demo data
+          </h3>
+          <div className="bg-white rounded-[12px] border border-[#E5E7EA] overflow-hidden">
+            {demoReportsCount > 0 ? (
+              <div
+                id="demo_reports_settings_card"
+                className="p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+              >
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-[10px] tracking-wider uppercase text-[#628EF7] bg-[#628EF7]/10 px-1.5 py-0.5 rounded border border-[#628EF7]/20">
+                      DEMO DATA
+                    </span>
+                  </div>
+                  <span className="text-[15px] font-medium text-[#1D2421]">
+                    {demoReportsCount} sample inspection reports active (Riverside, Maple, Apex, Crestview, Westgate).
+                  </span>
+                  <span className="text-[13px] text-[#6B7280]">
+                    5 complete realistic scenarios with 66 photos for client presentations
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  id="btn_profile_remove_demo"
+                  onClick={() => setShowRemoveDemoModal(true)}
+                  disabled={isLoadingDemo}
+                  className="px-3.5 py-2 text-[14px] font-medium text-rose-600 hover:bg-rose-50 active:bg-rose-100 rounded-[8px] transition-colors cursor-pointer min-h-[44px] flex items-center gap-1.5 shrink-0 disabled:opacity-50 border border-rose-200"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isLoadingDemo ? 'Removing...' : 'Remove Demo Reports'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="min-h-[56px] px-4 py-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div className="flex flex-col">
+                  <span className="text-[16px] text-[#1D2421] font-medium">
+                    Sample inspection reports
+                  </span>
+                  <span className="text-[13px] text-[#6B7280]">
+                    5 complete realistic scenarios with 66 photos for client presentations
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  id="btn_profile_load_demo"
+                  onClick={handleLoadDemoReports}
+                  disabled={isLoadingDemo}
+                  className="px-3.5 py-1.5 text-[14px] font-medium text-[#628EF7] hover:bg-[#628EF7]/10 active:bg-[#628EF7]/20 rounded-[8px] transition-colors cursor-pointer min-h-[44px] flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{isLoadingDemo ? 'Generating...' : 'Load 5 reports'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {demoFeedback && (
+            <div className="px-3 py-1 flex items-center gap-1.5 text-[13px] text-[#6B7280] font-medium animate-in fade-in">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+              <span>{demoFeedback}</span>
+            </div>
+          )}
+        </section>
+
         {/* 5. Grouped section: ADMINISTRATION (admin only) */}
         {onOpenAdminUsers && isAdminRole && (
           <section className="space-y-1.5">
@@ -790,6 +914,22 @@ export const UserProfileScreen: React.FC<UserProfileScreenProps> = ({
         isLoading={isDeletingAccount}
         onConfirm={handleConfirmDeleteAccount}
         onCancel={() => setShowDeleteAccountModal(false)}
+      />
+
+      {/* Remove Demo Reports Confirmation Modal */}
+      <ConfirmationDialog
+        isOpen={showRemoveDemoModal}
+        title="Remove Sample Reports?"
+        message="This will remove the 5 demonstration reports (Riverside, Maple, Apex, Crestview, Westgate) and their sample photos from this device. Any real inspection reports you have created will remain untouched."
+        confirmLabel="Remove Demo Reports"
+        cancelLabel="Keep Samples"
+        isDestructive={true}
+        isLoading={isLoadingDemo}
+        onConfirm={async () => {
+          setShowRemoveDemoModal(false);
+          await handleRemoveDemoReports();
+        }}
+        onCancel={() => setShowRemoveDemoModal(false)}
       />
     </div>
   );

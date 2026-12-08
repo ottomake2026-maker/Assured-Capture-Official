@@ -14,6 +14,7 @@ import {
   setFirestoreQuotaExhausted,
   getUserProfile,
   purgeLocalReportAndChildren,
+  isDemoReport,
 } from '../db/storage';
 import {
   computeEntityHash,
@@ -202,7 +203,7 @@ export async function syncLocalDataToFirestore(
       tx.onerror = () => reject(tx.error);
     });
 
-    let targetReports = localData.reports.filter((r) => !r.userId || r.userId === userId);
+    let targetReports = localData.reports.filter((r) => (!r.userId || r.userId === userId) && !isDemoReport(r));
     let targetReportIds = new Set(targetReports.map((r) => r.id));
 
     let targetIssues = localData.issues.filter(
